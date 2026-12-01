@@ -30,7 +30,7 @@ from .common import admin_required, _activity
 
 @login_required
 def newsletter_subscribe(request):
-    from ... import resend_audience
+    from ... import email_notifications, resend_audience
     u = request.user
     zip_code = request.POST.get("zip_code", u.zip_code or "")
     sub, _ = NewsletterSubscriber.objects.get_or_create(
@@ -44,24 +44,29 @@ def newsletter_subscribe(request):
     resend_audience.add_contact(
         email=u.email, first_name=u.first_name or "", last_name=u.last_name or "",
     )
+    email_notifications.subscribe_async(
+        email=u.email, first_name=u.first_name or "", last_name=u.last_name or "",
+        role=u.role,
+    )
     _activity(request, "newsletter_subscribe", "Subscribed to newsletter")
     return JsonResponse({"ok": True})
 
 
 @login_required
 def newsletter_unsubscribe(request):
-    from ... import resend_audience
+    from ... import email_notifications, resend_audience
     NewsletterSubscriber.objects.filter(user=request.user).update(
         subscribed=0, unsubscribed_at=djtz.now(),
     )
     resend_audience.unsubscribe(request.user.email)
+    email_notifications.unsubscribe_async(request.user.email)
     _activity(request, "newsletter_unsubscribe", "Unsubscribed from newsletter")
     return JsonResponse({"ok": True})
 
 
 def newsletter_unsubscribe_public(request):
     from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
-    from ... import resend_audience
+    from ... import email_notifications, resend_audience
     token = (request.GET.get("t") or "").strip()
     email = None
     if token:
@@ -74,6 +79,7 @@ def newsletter_unsubscribe_public(request):
             subscribed=0, unsubscribed_at=djtz.now(),
         )
         resend_audience.unsubscribe(email)
+        email_notifications.unsubscribe_async(email)
         ActivityLog.objects.create(
             type="newsletter_unsubscribe",
             message=f"Public unsubscribe: {email}",

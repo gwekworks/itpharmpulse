@@ -306,6 +306,15 @@ TWILIO_FROM = os.environ.get("TWILIO_FROM", "")
 EFFYMOBILE_BASE_URL = os.environ.get("EFFYMOBILE_BASE_URL", "")
 EFFYMOBILE_EMAIL = os.environ.get("EFFYMOBILE_EMAIL", "")
 EFFYMOBILE_PASSWORD = os.environ.get("EFFYMOBILE_PASSWORD", "")
+# EffyMobile CRM segment that signups who keep the newsletter checkbox ticked
+# are added to (see pharmacypulse/email_notifications.py). Required for that
+# sync: when unset, no contact is created and an error is logged.
+EFFYMOBILE_EMAIL_SEGMENT_ID = os.environ.get("EFFYMOBILE_EMAIL_SEGMENT_ID", "").strip()
+# EffyMobile CRM segment for pharmacists. When a user becomes a pharmacist
+# (claim approved, admin role change, team invite accepted) and their contact
+# is in the user segment above, it's moved from that segment to this one.
+# Unset = pharmacists aren't re-segmented and an error is logged.
+EFFYMOBILE_PHARMACIST_SEGMENT_ID = os.environ.get("EFFYMOBILE_PHARMACIST_SEGMENT_ID", "").strip()
 
 # Geo-block: if enabled, non-US IPs see a 451 page. Crawlers + private IPs +
 # stripe-webhook + admin are whitelisted. Toggle via env var so dev/staging

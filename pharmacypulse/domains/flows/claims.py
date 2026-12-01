@@ -170,7 +170,11 @@ def verify_and_submit_claim(request, pharmacy_id: int):
             
             # Grant pharmacist role
             User.objects.filter(id=user.id).update(role="pharmacist")
-            
+            # Move them to the EffyMobile pharmacist segment once this
+            # transaction commits (user.role is still the old role here).
+            from ... import email_notifications
+            email_notifications.role_changed(user.email, user.role, "pharmacist")
+
             # Notify user
             Notification.objects.create(
                 user_id=user.id, title="Claim Approved (Auto-Verified)",
@@ -274,6 +278,10 @@ def approve_claim(request, claim_id: int):
         role="owner", accepted_at=djtz.now(),
     )
     User.objects.filter(id=claim.user_id).update(role="pharmacist")
+    if claim_user:
+        # claim_user was loaded before the update, so .role is the old role.
+        from ... import email_notifications
+        email_notifications.role_changed(claim_user.email, claim_user.role, "pharmacist")
     _activity(request, "claim_approved",
               f"Claim for {claim.pharmacy_name} approved by {request.user.email}")
     if claim.user_id:

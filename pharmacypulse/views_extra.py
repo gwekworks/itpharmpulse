@@ -79,15 +79,13 @@ def transfer_doc(request, transfer_id: int):
 @login_required
 @require_GET
 def pharmacy_qr_svg(request, pharmacy_id: int):
-    """Download an SVG QR code for a pharmacy the user manages."""
-    import base64
-    from django.conf import settings
+    """Download the "Leave us a review" QR poster (SVG) for a pharmacy the
+    user manages. The dashboard converts it to PNG in the browser."""
     from django.http import Http404, HttpResponse
     from django.urls import reverse
-    from reportlab.graphics.barcode.qr import QrCodeWidget
-    from xml.sax.saxutils import escape
 
     from .models import Pharmacy, PharmacyClaim
+    from .qr_poster import build_review_poster_svg
     from .text_utils import pharmacy_slug
 
     pharmacy = Pharmacy.objects.filter(id=pharmacy_id).first()
@@ -114,51 +112,7 @@ def pharmacy_qr_svg(request, pharmacy_id: int):
             "slug": pharmacy_slug(pharmacy.name),
         },
     ))
-    qr = QrCodeWidget(public_url, barLevel="H")
-    qr.qr.make()
-    modules = qr.qr.modules
-    module_count = qr.qr.getModuleCount()
-    qr_size = 1024
-    quiet_zone = 4
-    module_size = qr_size // (module_count + quiet_zone * 2)
-    code_size = module_size * (module_count + quiet_zone * 2)
-    offset = (qr_size - code_size) // 2
-    qr_modules = []
-    for row, values in enumerate(modules):
-        for column, is_dark in enumerate(values):
-            if is_dark:
-                left = offset + (column + quiet_zone) * module_size
-                top = offset + (row + quiet_zone) * module_size
-                qr_modules.append(
-                    f"M{left},{top}h{module_size}v{module_size}"
-                    f"h-{module_size}z"
-                )
-
-    logo_path = (
-        settings.BASE_DIR / "pharmacypulse" / "static" / "pharmacypulse"
-        / "logo.svg"
-    )
-    logo_data = base64.b64encode(logo_path.read_bytes()).decode("ascii")
-    logo_x, logo_y, logo_width, logo_height = 300, 469, 424, 86
-    logo_backing = (
-        '<rect x="287" y="457" width="450" height="110" rx="14" '
-        'fill="white"/>'
-    )
-    svg = (
-        f'<svg xmlns="http://www.w3.org/2000/svg" '
-        f'xmlns:xlink="http://www.w3.org/1999/xlink" '
-        f'width="{qr_size}" height="{qr_size}" '
-        f'viewBox="0 0 {qr_size} {qr_size}" role="img">'
-        f'<title>QR code for {escape(pharmacy.name)}</title>'
-        f'<rect width="{qr_size}" height="{qr_size}" fill="white"/>'
-        f'<path d="{"".join(qr_modules)}" fill="#0f172a"/>'
-        f'{logo_backing}'
-        f'<image x="{logo_x}" y="{logo_y}" width="{logo_width}" '
-        f'height="{logo_height}" preserveAspectRatio="xMidYMid meet" '
-        f'href="data:image/svg+xml;base64,{logo_data}" '
-        f'xlink:href="data:image/svg+xml;base64,{logo_data}"/>'
-        f'</svg>'
-    )
+    svg = build_review_poster_svg(pharmacy.name, public_url)
     response = HttpResponse(svg, content_type="image/svg+xml")
     response["Content-Disposition"] = (
         f'attachment; filename="pharmacy-{pharmacy.id}-qr-code.svg"')

@@ -21,6 +21,12 @@ class UserAdmin(DjangoUserAdmin):
         ("PharmacyPulse", {"fields": ("role", "phone", "zip_code", "google_sub", "facebook_id", "deactivated_at")}),
     )
 
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if change and "role" in form.changed_data:
+            from . import email_notifications
+            email_notifications.role_changed(obj.email, form.initial.get("role"), obj.role)
+
 
 @admin.register(Pharmacy)
 class PharmacyAdmin(admin.ModelAdmin):

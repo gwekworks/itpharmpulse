@@ -1,4 +1,4 @@
-"""EffyMobile fax API client (login → JWT → send/detail/cancel).
+"""EffyMobile API client (login → JWT → fax send/detail/cancel, CRM contacts).
 
 Contract (frontend recipe):
   - POST {base}/api/auth/login  → {"message": ..., "token": "<jwt>"}
@@ -7,6 +7,18 @@ Contract (frontend recipe):
                                             "status": "queued", ...}}
   - GET  {base}/api/fax/{id}    → live-syncs non-final rows from Telnyx
   - DELETE {base}/api/fax/{id}  → cancels in-flight (no-op once final)
+  - POST {base}/api/contacts/   → creates a CRM contact (first_name,
+                                  last_name, email, preferred_channel, ...)
+  - POST {base}/api/contacts/{contact_id}/segments/{segment_id}
+                                → adds an existing contact to a segment
+  - DELETE {base}/api/contacts/{contact_id}/segments/{segment_id}
+                                → removes a contact from a segment
+  - GET  {base}/api/contacts/?search=<text>
+                                → {"items": [<contact>, ...], "total", "skip",
+                                   "limit"}; fuzzy (also partial emails/names).
+                                  (There is no /api/contacts/search route: that
+                                  path is read as PUT /api/contacts/{id}.)
+  - DELETE {base}/api/contacts/{contact_id} → deletes a contact
 
 Auth config (env; missing creds => EffyDisabledError, callers degrade to
 a friendly "fax not sent" note instead of crashing):
@@ -22,6 +34,7 @@ import base64
 import json
 import logging
 import time
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -38,7 +51,12 @@ class EffyDisabledError(RuntimeError):
 
 
 class EffyApiError(RuntimeError):
-    """EffyMobile answered with an error / unreachable."""
+    """EffyMobile answered with an error / unreachable. `status` is the HTTP
+    status code when EffyMobile answered, else None."""
+
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 def base_url() -> str:
@@ -110,7 +128,7 @@ def login(force: bool = False) -> str:
     return token
 
 
-def _request(method: str, path: str, *, json_body=None,
+def _request(method: str, path: str, *, json_body=None, params=None,
              _retried: bool = False) -> dict:
     token = login()
     url = f"{base_url()}{path}"
@@ -118,18 +136,22 @@ def _request(method: str, path: str, *, json_body=None,
         resp = requests.request(
             method, url,
             headers={"Authorization": f"Bearer {token}"},
-            json=json_body, timeout=_TIMEOUT_S,
+            json=json_body, params=params, timeout=_TIMEOUT_S,
         )
     except requests.RequestException as exc:
         raise EffyApiError(f"EffyMobile {path} unreachable: {exc}") from exc
     if resp.status_code == 401 and not _retried:
         cache.delete(_TOKEN_CACHE_KEY)
-        return _request(method, path, json_body=json_body, _retried=True)
+        return _request(method, path, json_body=json_body, params=params,
+                        _retried=True)
     if resp.status_code >= 400:
         raise EffyApiError(
             f"EffyMobile {path} failed ({resp.status_code}): "
-            f"{resp.text[:300]}"
+            f"{resp.text[:300]}",
+            status=resp.status_code,
         )
+    if not resp.content.strip():
+        return {}  # 204 No Content / empty 2xx body is still a success
     try:
         data = resp.json()
     except ValueError as exc:
@@ -172,6 +194,75 @@ def get_fax(fax_id: str) -> dict:
 def cancel_fax(fax_id: str) -> dict:
     """Cancel an in-flight fax (no-op-safe once final)."""
     return _request("DELETE", f"/api/fax/{fax_id}")
+
+
+def contact_id_of(obj) -> str | None:
+    """A contact object's id ("id", or "contact_id") as a string, else None."""
+    if isinstance(obj, dict):
+        for key in ("id", "contact_id"):
+            value = obj.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+    return None
+
+
+def create_contact(payload: dict) -> str:
+    """Create a CRM contact and return its id.
+
+    The id is read from a top-level "id"/"contact_id", or from inside a
+    "contact"/"data" wrapper (the fax endpoints nest their object the same
+    way). Any other response shape raises EffyApiError with the body so the
+    logs show what came back."""
+    data = _request("POST", "/api/contacts/", json_body=payload)
+    for obj in (data.get("contact"), data.get("data"), data):
+        contact_id = contact_id_of(obj)
+        if contact_id:
+            return contact_id
+    raise EffyApiError(f"Unexpected contact response: {str(data)[:300]}")
+
+
+def find_contacts(email: str) -> list[dict]:
+    """Contacts whose email matches exactly (case-insensitive).
+
+    The search endpoint is fuzzy (it also matches partial emails and other
+    fields), so its results are filtered to the exact address here."""
+    email = (email or "").strip().lower()
+    data = _request("GET", "/api/contacts/", params={"search": email})
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise EffyApiError(f"Unexpected search response: {str(data)[:300]}")
+    return [
+        c for c in items
+        if contact_id_of(c) and str(c.get("email") or "").strip().lower() == email
+    ]
+
+
+def delete_contact(contact_id: str) -> None:
+    """Delete a CRM contact. One that is already gone (404) counts as deleted."""
+    try:
+        _request("DELETE", f"/api/contacts/{quote(str(contact_id), safe='')}")
+    except EffyApiError as exc:
+        if exc.status != 404:
+            raise
+
+
+def _segment_path(contact_id: str, segment_id: str) -> str:
+    return (f"/api/contacts/{quote(str(contact_id), safe='')}"
+            f"/segments/{quote(str(segment_id), safe='')}")
+
+
+def add_contact_to_segment(contact_id: str, segment_id: str) -> dict:
+    """Add an existing CRM contact to a segment."""
+    return _request("POST", _segment_path(contact_id, segment_id))
+
+
+def remove_contact_from_segment(contact_id: str, segment_id: str) -> None:
+    """Remove a contact from a segment. Not being in it (404) counts as removed."""
+    try:
+        _request("DELETE", _segment_path(contact_id, segment_id))
+    except EffyApiError as exc:
+        if exc.status != 404:
+            raise
 
 
 # EffyMobile → local status mapping.

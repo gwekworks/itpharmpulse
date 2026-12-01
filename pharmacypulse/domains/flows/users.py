@@ -63,6 +63,8 @@ def change_user_role(request, target_user_id: int):
     old_role = u.role
     u.role = role
     u.save(update_fields=["role"])
+    from ... import email_notifications
+    email_notifications.role_changed(u.email, old_role, role)
     _activity(request, "role_change", f"Changed {u.email} from {old_role} → {role}")
     return redirect(safe_next(request, "/admin-users?success=Role+updated"))
 
@@ -105,12 +107,16 @@ def ccpa_delete(request):
     # TLD is reserved for sentinel values per RFC 2606 and never routes.
     import secrets
     sentinel = f"deleted-{u.id}-{secrets.token_hex(4)}@deleted.invalid"
+    original_email = u.email
     User.objects.filter(id=u.id).update(
         deactivated_at=now,
         email=sentinel, username=sentinel,
         first_name="Deleted", last_name="User",
         phone="", zip_code="", google_sub="",
     )
+    # Delete their EffyMobile CRM contact too (background, best-effort).
+    from ... import email_notifications
+    email_notifications.delete_async(original_email)
     from django.contrib.auth import logout
     logout(request)
     return redirect("/login?success=Your+account+has+been+deleted+per+CCPA+requirements")
@@ -198,6 +204,9 @@ def accept_team_invite(request):
     invite.save()
     if request.user.role != "admin":
         User.objects.filter(id=request.user.id).update(role="pharmacist")
+        # request.user still holds the role from before the update.
+        from ... import email_notifications
+        email_notifications.role_changed(request.user.email, request.user.role, "pharmacist")
     _activity(request, "team_joined", f"Accepted invite to org #{invite.org_id}")
     return redirect("/pharmacist-dashboard?welcome=1")
 

@@ -160,6 +160,14 @@ def signup_view(request):
                     first_name=user.first_name or "",
                     last_name=user.last_name or "",
                 )
+                # Also create them as a contact on EffyMobile's CRM and add
+                # them to the email segment (background thread, best-effort).
+                from . import email_notifications
+                email_notifications.subscribe_async(
+                    email=user.email,
+                    first_name=user.first_name or "",
+                    last_name=user.last_name or "",
+                )
             login(request, user)
             request.session.set_expiry(settings.SESSION_COOKIE_AGE)
             return redirect(next_url)
